@@ -43,7 +43,7 @@ if $IS_MACOS; then
     SCRIPT_ARGS=(-q "$OUTFILE" sh -c "_INTERACTIVE_CMDFILE=$CMDFILE ZDOTDIR=$WRAPDIR zsh -i")
 else
     SCRIPT_CMD="_INTERACTIVE_CMDFILE=$CMDFILE ZDOTDIR=$WRAPDIR zsh -i"
-    SCRIPT_ARGS=(-qec "$SCRIPT_CMD" "$OUTFILE")
+    SCRIPT_ARGS=(-qfec "$SCRIPT_CMD" "$OUTFILE")
 fi
 
 # Detect terminal emulator
@@ -53,6 +53,14 @@ detect_terminal() {
         echo "$INTERACTIVE_TERMINAL"
         return
     fi
+
+    # Check user's current terminal via env vars
+    for var in "${TERM_PROGRAM:-}" "${TERMINAL:-}"; do
+        if [[ -n "$var" ]] && command -v "$var" &>/dev/null; then
+            echo "$var"
+            return
+        fi
+    done
 
     # xdg-terminal-exec handles detection automatically on Linux
     if ! $IS_MACOS && command -v xdg-terminal-exec &>/dev/null; then
