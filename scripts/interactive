@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# interactive - Open a terminal with a command prefilled, capture all output
+# Usage: interactive COMMAND [ARGS...]
+
+if (( $# == 0 )); then
+    echo "Usage: interactive COMMAND [ARGS...]" >&2
+    exit 1
+fi
+
+OUTFILE=$(mktemp /tmp/interactive-XXXXXX.log)
+CMDFILE=$(mktemp /tmp/interactive-cmd-XXXXXX)
+WRAPDIR=$(mktemp -d /tmp/interactive-zshrc-XXXXXX)
+CMD="$*"
+
+printf '%s' "$CMD" > "$CMDFILE"
+
+cleanup() {
+    rm -f "$OUTFILE" "$CMDFILE"
+    rm -rf "$WRAPDIR"
+}
+trap cleanup EXIT
+
+# Temp zshrc that loads user config then prefills the command via ZLE buffer
+cat > "$WRAPDIR/.zshrc" <<'EOF'
+export ZDOTDIR="$HOME"
+[[ -f "$HOME/.zshrc" ]] && source "$HOME/.zshrc"
+_interactive_prefill() {
+    print -z "$(<"$_INTERACTIVE_CMDFILE")"
+    precmd_functions=(${precmd_functions:#_interactive_prefill})
+    rm -f "$_INTERACTIVE_CMDFILE"
+}
+precmd_functions+=(_interactive_prefill)
+EOF
+
+IS_MACOS=false
+[[ "$(uname)" == "Darwin" ]] && IS_MACOS=true
+
+# On macOS, script(1) syntax differs: script -q <file> <command...>
+# On Linux: script -qec <command> <file>
+if $IS_MACOS; then
+    SCRIPT_ARGS=(-q "$OUTFILE" sh -c "_INTERACTIVE_CMDFILE=$CMDFILE ZDOTDIR=$WRAPDIR zsh -i")
+else
+    SCRIPT_CMD="_INTERACTIVE_CMDFILE=$CMDFILE ZDOTDIR=$WRAPDIR zsh -i"
+    SCRIPT_ARGS=(-qec "$SCRIPT_CMD" "$OUTFILE")
+fi
+
+# Detect terminal emulator
+detect_terminal() {
+    # User override
+    if [[ -n "${INTERACTIVE_TERMINAL:-}" ]] && command -v "$INTERACTIVE_TERMINAL" &>/dev/null; then
+        echo "$INTERACTIVE_TERMINAL"
+        return
+    fi
+
+    # xdg-terminal-exec handles detection automatically on Linux
+    if ! $IS_MACOS && command -v xdg-terminal-exec &>/dev/null; then
+        echo "xdg-terminal-exec"
+        return
+    fi
+
+    # Common terminals, roughly ordered by popularity
+    local terminals=(
+        kitty alacritty ghostty foot wezterm rio
+        gnome-terminal konsole xfce4-terminal mate-terminal
+        tilix terminator lxterminal terminology qterminal
+        contour sakura st urxvt cool-retro-term
+        blackbox-terminal tabby xterm
+    )
+
+    for term in "${terminals[@]}"; do
+        if command -v "$term" &>/dev/null; then
+            echo "$term"
+            return
+        fi
+    done
+
+    # macOS fallback: Terminal.app is always available
+    if $IS_MACOS; then
+        echo "Terminal.app"
+        return
+    fi
+
+    return 1
+}
+
+TERM_EMU=$(detect_terminal) || {
+    echo "Error: no supported terminal emulator found" >&2
+    echo "Set INTERACTIVE_TERMINAL to your terminal's binary name." >&2
+    exit 1
+}
+
+echo "Opening $TERM_EMU..." >&2
+
+# Launch the terminal
+case "$TERM_EMU" in
+    # macOS native terminals (AppleScript)
+    Terminal.app)
+        escaped_cmd=$(printf '%s' "script ${SCRIPT_ARGS[*]}" | sed "s/'/'\\\\''/g")
+        osascript <<APPLE
+tell application "Terminal"
+    activate
+    set t to do script "'$escaped_cmd'"
+    delay 1
+    repeat while busy of t
+        delay 0.5
+    end repeat
+    set wid to id of window 1
+    repeat while (exists window id wid)
+        delay 0.5
+    end repeat
+end tell
+APPLE
+        ;;
+    iTerm|iTerm2|iterm2)
+        escaped_cmd=$(printf '%s' "script ${SCRIPT_ARGS[*]}" | sed "s/'/'\\\\''/g")
+        osascript <<APPLE
+tell application "iTerm2"
+    activate
+    set w to (create window with default profile command "'$escaped_cmd'")
+    repeat while (exists w)
+        delay 0.5
+    end repeat
+end tell
+APPLE
+        ;;
+
+    # Terminals that need -- separator
+    gnome-terminal)
+        gnome-terminal --wait -- script "${SCRIPT_ARGS[@]}" 2>/dev/null
+        ;;
+    blackbox-terminal)
+        blackbox-terminal -- script "${SCRIPT_ARGS[@]}" 2>/dev/null
+        ;;
+
+    # Subcommand-based terminals
+    wezterm)
+        wezterm start --cwd "$(pwd)" -- script "${SCRIPT_ARGS[@]}" 2>/dev/null
+        ;;
+    tabby)
+        tabby run script "${SCRIPT_ARGS[@]}" 2>/dev/null
+        ;;
+
+    # Trailing-args terminals (no -e flag)
+    kitty)
+        kitty script "${SCRIPT_ARGS[@]}" 2>/dev/null
+        ;;
+    foot)
+        foot script "${SCRIPT_ARGS[@]}" 2>/dev/null
+        ;;
+    contour)
+        contour script "${SCRIPT_ARGS[@]}" 2>/dev/null
+        ;;
+
+    # xdg-terminal-exec handles everything
+    xdg-terminal-exec)
+        xdg-terminal-exec script "${SCRIPT_ARGS[@]}" 2>/dev/null
+        ;;
+
+    # Standard -e terminals (the majority)
+    *)
+        "$TERM_EMU" -e script "${SCRIPT_ARGS[@]}" 2>/dev/null
+        ;;
+esac
+
+# Strip escape sequences for clean output
+if [[ -s "$OUTFILE" ]]; then
+    perl -pe '
+        s/\e\].*?(\a|\e\\)//g;       # OSC sequences
+        s/\e\[[0-9;?]*[a-zA-ZK]//g;  # CSI sequences
+        s/\e[()][A-Z0-9]//g;         # charset
+        s/\e[=>]//g;                  # keypad
+        s/\r//g;                      # carriage returns
+        s/\x07//g;                    # bells
+    ' "$OUTFILE" | grep -v '^Script \(started\|done\) on ' | grep -v '^\s*$'
+else
+    echo "(no output captured)" >&2
+fi

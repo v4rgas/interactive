@@ -1,0 +1,16 @@
+{
+  "name": "interactive-marketplace",
+  "owner": {
+    "name": "v4rgas"
+  },
+  "plugins": [
+    {
+      "name": "interactive",
+      "source": {
+        "source": "github",
+        "repo": "v4rgas/interactive"
+      },
+      "description": "Run interactive commands (sudo, ssh, 2FA, installers) by opening a terminal for the user"
+    }
+  ]
+}

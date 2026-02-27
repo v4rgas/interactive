@@ -1,0 +1,5 @@
+{
+  "name": "interactive",
+  "description": "Run interactive commands (sudo, ssh, 2FA, installers) by opening a terminal for the user",
+  "version": "1.0.0"
+}
